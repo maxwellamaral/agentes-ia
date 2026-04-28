@@ -13,9 +13,10 @@ load_dotenv()
 PROCESSAMENTO_LOCAL = True
 
 # LLM local (otimizado para RTX 4060 8GB)
+_ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 llm = LLM(
-    model="ollama/qwen2.5:7b", 
-    base_url=os.environ.get("OLLAMA_HOST"), 
+    model="ollama/qwen2.5:7b",
+    base_url=_ollama_url,
     temperature=0.1
     ) if PROCESSAMENTO_LOCAL else LLM(
         model="gemini/gemini-2.5-flash-lite", 
@@ -25,12 +26,18 @@ llm = LLM(
 
 # Embeddings para memória vetorial
 embeddings = OllamaEmbeddings(model="nomic-embed-text")  # leve e eficiente
+FAISS_PATH = "faiss_knowledge"
 vectorstore = None
+if os.path.exists(FAISS_PATH):
+    try:
+        vectorstore = FAISS.load_local(FAISS_PATH, embeddings, allow_dangerous_deserialization=True)
+    except Exception:
+        vectorstore = None
 
 # ============= FERRAMENTAS (reutilizando sua lógica) =============
 
-@tool("busca_semantic_scholar")
-def busca_semantic_scholar(query: str, limit: int = 3) -> str:
+@tool("busca_arxiv")
+def busca_arxiv(query: str, limit: int = 3) -> str:
     """Busca artigos no arXiv com metadados acadêmicos."""
     limit = min(limit, 3)  # cap para não sobrecarregar contexto
     try:
@@ -90,14 +97,15 @@ def formata_bibtex(titulo: str, autores: str, ano: str, journal: str = "") -> st
 
 @tool("armazena_conhecimento")
 def armazena_conhecimento(texto: str, topic: str = "geral") -> str:
-    """Armazena insights em memória vetorial FAISS."""
+    """Armazena insights em memória vetorial FAISS e persiste em disco."""
     global vectorstore
     doc = Document(page_content=texto, metadata={"topic": topic})
     if vectorstore is None:
         vectorstore = FAISS.from_documents([doc], embeddings)
     else:
         vectorstore.add_documents([doc])
-    return f"✅ Armazenado. Total: {vectorstore.index.ntotal} docs"
+    vectorstore.save_local(FAISS_PATH)
+    return f"✅ Armazenado e salvo em {FAISS_PATH}/. Total: {vectorstore.index.ntotal} docs"
 
 @tool("recupera_conhecimento")
 def recupera_conhecimento(pergunta: str, k: int = 3) -> str:
@@ -115,7 +123,7 @@ researcher = Agent(
     backstory="""Você é especialista em bases acadêmicas (arXiv, Semantic Scholar, ACM DL).
     Sabe filtrar por relevância, citações e venue. Prioriza artigos dos últimos 5 anos
     e de conferências/journals de ponta (CHI, IEEE, ACM TOCHI, etc.).""",
-    tools=[busca_semantic_scholar],
+    tools=[busca_arxiv],
     llm=llm,
     verbose=True,
     max_iter=3,
@@ -156,7 +164,7 @@ reviewer = Agent(
     tools=[armazena_conhecimento],
     llm=llm,
     verbose=True,
-    max_iter=2,
+    max_iter=4,
     allow_delegation=False
 )
 
@@ -208,9 +216,12 @@ if __name__ == "__main__":
         
         result = crew.kickoff()
         
-        # Salva resultado consolidado
+        # Salva resultado consolidado (todas as tasks, não só a última)
         slug = re.sub(r'[^\w]+', '_', topico.lower())[:30]
+        labels = ["## Pesquisa", "## Análise Comparativa", "## Síntese e BibTeX", "## Revisão de Qualidade"]
         with open(f"crew_{slug}.md", "w", encoding="utf-8") as f:
-            f.write(f"# Revisão: {topico}\n\n{result.raw}")
+            f.write(f"# Revisão: {topico}\n\n")
+            for label, task_out in zip(labels, result.tasks_output):
+                f.write(f"{label}\n\n{task_out.raw}\n\n---\n\n")
         
         print(f"✅ Concluído. Arquivo: crew_{slug}.md")
