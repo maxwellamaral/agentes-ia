@@ -115,6 +115,8 @@ def recupera_conhecimento(pergunta: str, k: int = 3) -> str:
     docs = vectorstore.similarity_search(pergunta, k=k)
     return "\n\n".join([f"[{i+1}] {d.page_content[:400]}..." for i, d in enumerate(docs)])
 
+
+
 # ============= AGENTES =============
 
 researcher = Agent(
